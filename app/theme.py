@@ -443,16 +443,22 @@ class ThemeManager:
         s.map("Treeview.Heading", background=[("active", p["panel"])])
         s.configure("Vertical.TScrollbar", background=p["muted"],
                     troughcolor=p["panel"], bordercolor=p["panel"],
-                    arrowcolor=p["muted"], relief="flat", width=scale(10),
-                    arrowsize=0)
+                    arrowcolor=p["muted"], relief="flat", width=scale(14),
+                    arrowsize=scale(13), sliderlength=scale(40),
+                    gripcount=0)
         s.configure("Horizontal.TScrollbar", background=p["muted"],
                     troughcolor=p["panel"], bordercolor=p["panel"],
-                    arrowcolor=p["muted"], relief="flat", width=scale(10),
+                    arrowcolor=p["muted"], relief="flat", width=scale(14),
                     arrowsize=0)
         s.configure("Thin.Vertical.TScrollbar", background=p["muted"],
                     troughcolor=p["fill"], bordercolor=p["fill"],
-                    arrowcolor=p["fill"], relief="flat", width=scale(8),
-                    arrowsize=0)
+                    arrowcolor=p["muted"], relief="flat", width=scale(14),
+                    arrowsize=scale(13), sliderlength=scale(40),
+                    gripcount=0)
+        s.map("Vertical.TScrollbar",
+              background=[("active", p["text"])])
+        s.map("Thin.Vertical.TScrollbar",
+              background=[("active", p["text"])])
         s.configure("Track.Horizontal.TProgressbar", background=p["accent"],
                     troughcolor=p["fill_hi"], bordercolor=p["fill_hi"],
                     lightcolor=p["accent"], darkcolor=p["accent"],

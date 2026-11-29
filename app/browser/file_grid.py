@@ -11,6 +11,7 @@ import queue
 import threading
 import tkinter as tk
 import tkinter.font as tkfont
+from tkinter import ttk
 
 from PIL import ImageTk
 
@@ -161,10 +162,16 @@ class FileGrid(tk.Frame):
         self.canvas = tk.Canvas(self, highlightthickness=0, bd=0)
         tint(self.canvas, bg=surface)
         self.canvas.configure(bg=theme.rgb(surface))
+        self._wheel_canvas = wheel_canvas or self.canvas
+        self.scrollbar = None
+        if self._wheel_canvas is self.canvas:
+            self.scrollbar = ttk.Scrollbar(
+                self, orient="vertical", command=self.canvas.yview,
+                style="Vertical.TScrollbar")
+            self.scrollbar.pack(side="right", fill="y")
         self.canvas.configure(yscrollcommand=self._on_canvas_scroll)
         self.canvas.pack(side="left", fill="both", expand=True)
 
-        self._wheel_canvas = wheel_canvas or self.canvas
         bind_mousewheel(self.canvas, self._wheel_canvas)
         self.canvas.bind("<Button-1>", self._on_click)
         self.canvas.bind("<Double-1>", self._on_double_click)
@@ -729,8 +736,10 @@ class FileGrid(tk.Frame):
                 pass
         self._visible_job = self.after(SCROLL_MS, self._do_ensure_visible)
 
-    def _on_canvas_scroll(self, _first, _last):
+    def _on_canvas_scroll(self, first, last):
         """画布滚到新位置后补载当前视口内的缩略图"""
+        if self.scrollbar is not None:
+            self.scrollbar.set(first, last)
         self._schedule_visible()
 
     def _do_ensure_visible(self):

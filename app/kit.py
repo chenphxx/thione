@@ -5,7 +5,7 @@
 
 import inspect
 import tkinter as tk
-from tkinter import font as tkfont
+from tkinter import font as tkfont, ttk
 
 from .dpi import scale
 from .theme import (
@@ -409,7 +409,12 @@ class Area(tk.Frame):
                             selectbackground=theme.rgb("accent"),
                             selectforeground=theme.rgb("on_accent"),
                             padx=pad, pady=pad)
-        self.text.pack(fill="both", expand=True)
+        self.scroll = ttk.Scrollbar(
+            self, orient="vertical", command=self.text.yview,
+            style="Vertical.TScrollbar")
+        self.scroll.pack(side="right", fill="y")
+        self.text.configure(yscrollcommand=self.scroll.set)
+        self.text.pack(side="left", fill="both", expand=True)
         if not editable:
             self.text.configure(state="disabled")
         self._editable = editable
@@ -939,8 +944,6 @@ class _DropdownPopup:
         # 项目多到一屏放不下时给一条细滚动条, 让用户知道下面还有内容
         self.scroll = None
         if len(self.values) > LIST_MAX_VISIBLE:
-            from tkinter import ttk
-
             self.scroll = ttk.Scrollbar(
                 inner, orient="vertical", command=self.canvas.yview,
                 style="Thin.Vertical.TScrollbar")
@@ -1155,10 +1158,10 @@ class Table(tk.Frame):
         tint(self.body, bg=surface)
         self.body.configure(bg=theme.rgb(surface))
         self.scroll = tk.Scrollbar(self, orient="vertical",
-                                   command=self.body.yview, width=scale(8),
+                                   command=self.body.yview, width=scale(14),
                                    bd=0, highlightthickness=0,
                                    troughcolor=theme.rgb(surface),
-                                   activebackground=theme.rgb("muted"),
+                                   activebackground=theme.rgb("text"),
                                    bg=theme.rgb("muted"),
                                    relief="flat")
         tint(self.scroll, bg="muted", trough=surface)

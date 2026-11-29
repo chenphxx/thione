@@ -104,6 +104,11 @@ class DataView(tk.Frame):
         )
         tint(self.text, bg="fill", fg="text", insert="text", sel_bg="accent",
              sel_fg="on_accent")
+        self.scroll = ttk.Scrollbar(
+            self, orient="vertical", command=self.text.yview,
+            style="Vertical.TScrollbar")
+        self.scroll.pack(side="right", fill="y")
+        self.text.configure(yscrollcommand=self.scroll.set)
         self.text.pack(side="left", fill="both", expand=True)
         self.text.tag_configure(TAG_SYSTEM, foreground=palette["muted"])
         self.text.tag_configure(TAG_ERROR, foreground=palette["danger"])

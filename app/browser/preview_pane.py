@@ -234,7 +234,12 @@ class PreviewPane(tk.Frame):
         if len(content) >= MAX_PREVIEW_BYTES:
             text.insert("end", "\n\n... 文件较大, 仅预览前 200KB")
         text.configure(state="disabled")
-        text.pack(fill="both", expand=True)
+        scroll = ttk.Scrollbar(
+            self.box, orient="vertical", command=text.yview,
+            style="Vertical.TScrollbar")
+        scroll.pack(side="right", fill="y")
+        text.configure(yscrollcommand=scroll.set)
+        text.pack(side="left", fill="both", expand=True)
 
     def _try_text_fallback(self, path, fail_message):
         """无法按原类型预览时, 尝试把文件当作文本读取

@@ -129,7 +129,7 @@ class RenamePage(ToolPage):
         self.canvas.configure(bg=self.theme.rgb("panel"))
         self.v_scroll = ttk.Scrollbar(self.panel.body, orient="vertical",
                                       command=self.canvas.yview,
-                                      style="Thin.Vertical.TScrollbar")
+                                      style="Vertical.TScrollbar")
         self.canvas.configure(yscrollcommand=self._on_yscroll)
         self.canvas.pack(side="left", fill="both", expand=True)
 
