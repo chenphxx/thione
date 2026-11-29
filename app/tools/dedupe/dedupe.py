@@ -1,37 +1,86 @@
 """重复图片检测工作线程"""
 
-from PIL import Image
+import math
+
+from PIL import Image, ImageOps
 
 from .constants import HASH_THRESHOLD
 
-#: difference_hash 默认的 8 x 8 哈希位宽, 用于把汉明距离换算成相似度
-HASH_BITS = 64
+#: 感知哈希的 8 x 8 位宽, 用于把汉明距离换算成相似度
+HASH_SIZE = 8
+HASH_BITS = HASH_SIZE * HASH_SIZE
+
+#: 计算低频 DCT 系数前先缩放到 32 x 32
+_HASH_SOURCE_SIZE = HASH_SIZE * 4
+
+#: 复用 DCT 基函数, 避免每个文件重复计算三角函数
+_DCT_BASIS = tuple(
+    tuple(
+        math.cos(math.pi * (2 * x + 1) * frequency
+                 / (2 * _HASH_SOURCE_SIZE))
+        for x in range(_HASH_SOURCE_SIZE)
+    )
+    for frequency in range(HASH_SIZE)
+)
 
 
-def difference_hash(image, hash_size=8):
-    """计算水平差值哈希, 用于判断两张图片的视觉相似度.
+def perceptual_hash(image, hash_size=HASH_SIZE):
+    """计算低频 DCT 感知哈希, 用于判断两张图片的视觉相似度.
+
+    先去掉 EXIF 方向再转成灰度并缩放到 32 x 32, 然后取左上角 8 x 8
+    低频频段, 以中位数为界生成 64 位哈希. 相比只比较相邻像素明暗的
+    dHash, 低频结构对缩放和重新压缩更稳定, 同时能减少同一背景和
+    相似构图造成的误判.
 
     @param image: 已打开的 Pillow 图片
-    @param hash_size: 每行和每列的比较数量
-    @return: 整数形式的哈希值, 默认结果与 8x8 dHash 一致
+    @param hash_size: 每行和每列保留的低频系数数量
+    @return: 整数形式的感知哈希值
     """
-    pixels = list(
-        image.convert("L").resize(
-            (hash_size + 1, hash_size), Image.Resampling.LANCZOS
-        ).getdata()
-    )
-    value = 0
-    for row in range(hash_size):
-        offset = row * (hash_size + 1)
-        for column in range(hash_size):
-            value = (value << 1) | int(
-                pixels[offset + column + 1] > pixels[offset + column]
+    source_size = hash_size * 4
+    if source_size == _HASH_SOURCE_SIZE:
+        basis = _DCT_BASIS
+    else:
+        basis = tuple(
+            tuple(
+                math.cos(math.pi * (2 * x + 1) * frequency
+                         / (2 * source_size))
+                for x in range(source_size)
             )
+            for frequency in range(hash_size)
+        )
+    gray = ImageOps.exif_transpose(image).convert("L").resize(
+        (source_size, source_size), Image.Resampling.LANCZOS)
+    pixels = list(gray.getdata())
+
+    # 二维 DCT 可拆成两次一维 DCT: 先横向计算每一行, 再纵向计算低频列
+    horizontal = []
+    for row_index in range(source_size):
+        offset = row_index * source_size
+        row = pixels[offset:offset + source_size]
+        horizontal.append([
+            sum(row[x] * basis[frequency][x] for x in range(source_size))
+            for frequency in range(hash_size)
+        ])
+
+    coefficients = []
+    for frequency_x in range(hash_size):
+        for frequency_y in range(hash_size):
+            coefficients.append(sum(
+                horizontal[y][frequency_x] * basis[frequency_y][y]
+                for y in range(source_size)
+            ))
+
+    # DC 分量保留为固定位, 其余系数按中位数生成 63 个结构位
+    low_frequency = coefficients[1:]
+    median = sorted(low_frequency)[len(low_frequency) // 2]
+    value = 1
+    for coefficient in low_frequency:
+        value = (value << 1) | int(coefficient > median)
     return value
 
 
 def dedupe_worker(file_list, progress_queue, stop_event,
-                  hash_func=difference_hash, threshold=HASH_THRESHOLD):
+                  hash_func=perceptual_hash, threshold=HASH_THRESHOLD):
     """在后台线程中计算感知哈希并按相似度分组
 
     通过 progress_queue 发送消息:
