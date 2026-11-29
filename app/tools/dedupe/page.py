@@ -133,6 +133,7 @@ class DedupePage(ToolPage):
                              on_select=self._on_select_file,
                              on_activate=self._open_file,
                              on_context=self._on_context_menu,
+                             on_background_context=self._on_background_context_menu,
                              tier=self.tier, view=self.view,
                              surface="panel")
         self.grid.pack(fill="both", expand=True)
@@ -144,6 +145,15 @@ class DedupePage(ToolPage):
         self.menu.add_command(label="打开文件", command=self._open_selected_file)
         self.menu.add_command(label="打开所在文件夹",
                               command=self._open_file_location)
+        self.menu.add_separator()
+        self.menu.add_command(label="仅移除该文件",
+                              command=self._remove_selected_file)
+        self.menu.add_command(label="移除此文件夹",
+                              command=self._remove_current_folder)
+
+        self.folder_menu = tk.Menu(self, tearoff=0)
+        self.folder_menu.add_command(label="移除此文件夹",
+                                     command=self._remove_current_folder)
 
         self.details = DetailsPane(self, self.theme)
 
@@ -300,6 +310,13 @@ class DedupePage(ToolPage):
         finally:
             self.menu.grab_release()
 
+    def _on_background_context_menu(self, event):
+        """在文件网格空白区域右键时提供文件夹操作"""
+        try:
+            self.folder_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.folder_menu.grab_release()
+
     def _open_selected_file(self):
         path = self.grid.selected_path()
         if path:
@@ -309,6 +326,44 @@ class DedupePage(ToolPage):
         path = self.grid.selected_path()
         if path:
             open_path(path, parent=self.window, reveal=True)
+
+    def _remove_selected_file(self):
+        """从当前查重列表移除选中文件, 不删除磁盘上的文件"""
+        path = self.grid.selected_path()
+        if not path:
+            return
+        self.all_files = [item for item in self.all_files if item != path]
+        self._similarity.pop(path, None)
+        groups = []
+        for group in self.duplicates:
+            remaining = [item for item in group if item != path]
+            if len(remaining) > 1:
+                groups.append(remaining)
+        self.duplicates = groups
+        self._apply_duplicates()
+        self.apply_filter_and_show_list()
+        self.status.set_kind("idle")
+        self.status.set_text("已从列表移除 1 个文件")
+
+    def _remove_current_folder(self):
+        """从页面移除当前文件夹, 不删除磁盘上的文件"""
+        if not self.current_folder:
+            return
+        if (self.dedupe_thread and self.dedupe_thread.is_alive()
+                and self.dedupe_stop_event is not None):
+            self.dedupe_stop_event.set()
+        self.current_folder = ""
+        self.lbl_folder.configure(text="未选择")
+        self.all_files = []
+        self.filtered_files = []
+        self.extensions = []
+        self.type_filter.set_values([], reset=True)
+        self.duplicates = []
+        self._badges = {}
+        self._similarity = {}
+        self.apply_filter_and_show_list()
+        self.status.set_kind("idle")
+        self.status.set_text("已从列表移除文件夹")
 
     # -------------------------- 文件夹选择 / 扫描 --------------------------
     def on_select_folder(self):
