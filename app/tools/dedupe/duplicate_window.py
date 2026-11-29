@@ -182,7 +182,7 @@ class DuplicateGroupWindow(tk.Toplevel):
                                             int(slot_w - scale(30))))
             for i, pi in enumerate(group):
                 r, c = divmod(i, slots_per_row)
-                self._add_image_slot(frame, pi, idx, thumb_side, r, c,
+                self._add_image_slot(frame.body, pi, idx, thumb_side, r, c,
                                      slots_per_row)
             bind_mousewheel(frame, self.canvas, recursive=True)
         self.theme.apply_theme(self)
@@ -244,11 +244,12 @@ class DuplicateGroupWindow(tk.Toplevel):
 
     def _all_checkbuttons(self):
         """递归收集所有图片勾选框"""
-        for child in self.inner_frame.winfo_children():
-            for slot in child.winfo_children():
-                for w in slot.winfo_children():
-                    if hasattr(w, "var"):
-                        yield w
+        pending = list(self.inner_frame.winfo_children())
+        while pending:
+            widget = pending.pop()
+            if hasattr(widget, "var"):
+                yield widget
+            pending.extend(widget.winfo_children())
 
     def deselect_all(self):
         for w in self._all_checkbuttons():
