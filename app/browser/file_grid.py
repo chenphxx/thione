@@ -52,15 +52,28 @@ from .constants import (
 LIST_MARK_WIDTH = scale(19)
 
 
-def _fit_text(font, name, max_width):
+def _fit_text(font, name, max_width, width_cache=None):
     """按像素宽度截断文件名, 超长时补省略号
 
     @param font: 用于测量的字体对象
     @param name: 原始文件名
     @param max_width: 允许的最大像素宽度
+    @param width_cache: 可选的单字符宽度缓存
     @return: 截断后的文件名
     """
-    if max_width <= 0 or font.measure(name) <= max_width:
+    if max_width <= 0:
+        return name
+    if width_cache is not None:
+        measured = 0
+        for character in name:
+            width = width_cache.get(character)
+            if width is None:
+                width = font.measure(character)
+                width_cache[character] = width
+            measured += width
+        if measured <= max_width:
+            return name
+    if font.measure(name) <= max_width:
         return name
     low, high = 0, len(name)
     while low < high:
@@ -131,6 +144,7 @@ class FileGrid(tk.Frame):
         self._tier = tier
         self._view = view
         self._font = None
+        self._char_widths = {}
         self._cols = 1
         self._placeholder_cache = None
 
@@ -211,6 +225,7 @@ class FileGrid(tk.Frame):
         if self._view == "list":
             return  # 列表视图不随档位变化, 只记住这次选择
         self._font = None
+        self._char_widths = {}
         self._photo_cache.clear()
         self._placeholder_cache = None
         self._rebuild_cells()
@@ -224,6 +239,7 @@ class FileGrid(tk.Frame):
             return
         self._view = view
         self._font = None
+        self._char_widths = {}
         self._photo_cache.clear()
         self._placeholder_cache = None
         self._rebuild_cells()
@@ -250,6 +266,12 @@ class FileGrid(tk.Frame):
                 self._refresh_secondary_text()
             return
         self._relayout()
+
+    def refresh_visible_secondary_text(self):
+        """只刷新列表里当前可见行的次要文字"""
+        if self._secondary is None or self._view != "list":
+            return
+        self._refresh_secondary_text()
 
     def content_height(self):
         """把全部内容画出来需要的高度
@@ -407,7 +429,8 @@ class FileGrid(tk.Frame):
                                top + box_height + LABEL_GAP)
             self.canvas.itemconfigure(
                 cell["text"], anchor="n",
-                text=_fit_text(font, os.path.basename(path), box_width))
+                text=_fit_text(font, os.path.basename(path), box_width,
+                               self._char_widths))
             self._place_badge(cell, left, top, box_width, box_height, path)
         rows = (len(self._paths) + cols - 1) // cols
         content = max(cell_height * rows + GRID_PAD * 2,
@@ -478,14 +501,15 @@ class FileGrid(tk.Frame):
                 self.canvas.itemconfigure(
                     cell["text"], anchor="w",
                     text=_fit_text(font, os.path.basename(path),
-                                   width - scale(40)))
+                                   width - scale(40), self._char_widths))
             else:
                 self.canvas.coords(cell["text"], scale(12) + LIST_MARK_WIDTH,
                                    center)
                 self.canvas.itemconfigure(
                     cell["text"], anchor="w",
                     text=_fit_text(font, os.path.basename(path),
-                                   middle - scale(40) - LIST_MARK_WIDTH))
+                                   middle - scale(40) - LIST_MARK_WIDTH,
+                                   self._char_widths))
                 self._draw_secondary(cell, path, middle, center, width)
             if self._secondary is None:
                 for name in ("mark", "arrow", "secondary"):
@@ -526,18 +550,23 @@ class FileGrid(tk.Frame):
         self.canvas.itemconfigure(
             cell["secondary"], state="normal", anchor="w",
             text=_fit_text(self._label_font(), self._secondary(path) or "",
-                           width - middle - scale(40)),
+                           width - middle - scale(40), self._char_widths),
             font=mono(self._label_size()),
             fill=self.theme.rgb("accent"))
 
     def _refresh_secondary_text(self):
-        """只刷新次要文字, 用于前缀变化等不改变布局的更新"""
+        """只刷新可见行的次要文字, 用于前缀变化等不改变布局的更新"""
         width = max(self.canvas.winfo_width(), 1)
         middle = width / 2
         available = width - middle - scale(40)
         font = self._label_font()
-        for path, cell in self._cells.items():
-            text = _fit_text(font, self._secondary(path) or "", available)
+        first, last = self._visible_list_range()
+        for path in self._paths[first:last]:
+            cell = self._cells.get(path)
+            if cell is None:
+                continue
+            text = _fit_text(font, self._secondary(path) or "", available,
+                             self._char_widths)
             self.canvas.itemconfigure(cell["secondary"], text=text)
 
     def _paint_selection(self, path):
@@ -627,12 +656,49 @@ class FileGrid(tk.Frame):
         return (min(first_row * cols, len(self._paths)),
                 min((last_row + 1) * cols, len(self._paths)))
 
+    def _visible_list_range(self):
+        """列表行在页面外层画布中的可见范围
+
+        批量重命名的文件网格本身占满全部行, 实际视口由外层页面画布控制,
+        因此不能直接使用网格自身的滚动位置
+
+        @return: (起始行, 结束行), 结束行不包含在内
+        """
+        if not self._paths:
+            return 0, 0
+        if self._wheel_canvas is self.canvas:
+            return self._visible_range()
+        try:
+            if not self.canvas.winfo_ismapped():
+                return 0, 0
+            viewport = self._wheel_canvas
+            view_top = viewport.winfo_rooty()
+            view_bottom = view_top + viewport.winfo_height()
+            grid_top = self.canvas.winfo_rooty()
+            grid_bottom = grid_top + self.canvas.winfo_height()
+        except tk.TclError:
+            return 0, 0
+        visible_top = max(view_top, grid_top)
+        visible_bottom = min(view_bottom, grid_bottom)
+        if visible_bottom <= visible_top:
+            return 0, 0
+        first_row = max(
+            0,
+            int((visible_top - grid_top - GRID_PAD) // LIST_ROW_HEIGHT)
+            - OVERSCAN_ROWS)
+        last_row = (
+            int((visible_bottom - grid_top - GRID_PAD) // LIST_ROW_HEIGHT)
+            + OVERSCAN_ROWS + 1)
+        return min(first_row, len(self._paths)), min(last_row, len(self._paths))
+
     def _ensure_visible(self):
         """补齐视口内的缩略图: 已缓存的直接贴, 没读过的排给后台线程
 
         滚动 换档 换展示方式与容器尺寸变化都走这里, 因此只有看得见的图会去读盘;
         已经有一批在读取时先不急, 等它读完会再走一次本方法
         """
+        if self._view == "list":
+            return
         first, last = self._visible_range()
         missing = []
         for path in self._paths[first:last]:

@@ -58,6 +58,7 @@ class RenamePage(ToolPage):
         self._new_names = {}
         self.type_filter = None
         self._parameter_job = None
+        self._visible_preview_job = None
 
         self._build_toolbar()
         self._build_main_area()
@@ -296,6 +297,7 @@ class RenamePage(ToolPage):
     def on_hide(self):
         """切走时解除滚轮绑定, 避免在其他页面上仍然响应本页的滚动"""
         self.type_filter.close_popup()
+        self._cancel_visible_preview_refresh()
         unbind_mousewheel(self.canvas)
         for card in self.folder_blocks:
             card.grid.release_mousewheel()
@@ -308,6 +310,7 @@ class RenamePage(ToolPage):
     def _on_yscroll(self, first, last):
         """内容超出可视高度时才显示滚动条, 否则保持设计稿里的干净外观"""
         self.v_scroll.set(first, last)
+        self._schedule_visible_preview_refresh()
         need = not (float(first) <= 0.0 and float(last) >= 1.0)
         if need == bool(self.v_scroll.winfo_manager()):
             return
@@ -315,6 +318,27 @@ class RenamePage(ToolPage):
             self.v_scroll.pack(side="right", fill="y")
         else:
             self.v_scroll.pack_forget()
+
+    def _schedule_visible_preview_refresh(self):
+        """滚动时合并刷新请求, 补齐新进入视口的新文件名"""
+        if self._visible_preview_job is not None:
+            return
+        self._visible_preview_job = self.root.after(
+            20, self._refresh_visible_previews)
+
+    def _refresh_visible_previews(self):
+        self._visible_preview_job = None
+        for card in self.folder_blocks:
+            card.refresh_visible_preview()
+
+    def _cancel_visible_preview_refresh(self):
+        if self._visible_preview_job is None:
+            return
+        try:
+            self.root.after_cancel(self._visible_preview_job)
+        except tk.TclError:
+            pass
+        self._visible_preview_job = None
 
     def add_folder(self):
         """弹窗选择文件夹并新增一个文件夹面板"""
@@ -353,6 +377,7 @@ class RenamePage(ToolPage):
         def fit():
             self.canvas.configure(scrollregion=self.canvas.bbox("all"))
             self.canvas.yview_moveto(0)
+            self._refresh_visible_previews()
         self.root.after(50, fit)
 
     def rescan_folders(self):

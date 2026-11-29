@@ -161,6 +161,10 @@ class FolderCard(kit.Panel):
         """刷新 原名 -> 改后名 那一列, 不改变文件行数"""
         self.grid.set_secondary_text(self.app.new_name_of)
 
+    def refresh_visible_preview(self):
+        """刷新外层画布当前可见行的新文件名"""
+        self.grid.refresh_visible_secondary_text()
+
     def remove_block(self):
         """从页面上移除这个文件夹"""
         self.destroy()
