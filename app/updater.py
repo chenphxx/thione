@@ -514,6 +514,10 @@ try
     }
 
     Start-Sleep -Milliseconds 500
+    # 更新器由旧的 PyInstaller 进程启动, 新版本必须清掉继承来的 _PYI_* 解压环境,
+    # 否则可能继续使用旧进程即将删除的 _MEI 临时目录
+    $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+    Write-UpdateLog '新版本启动环境已重置'
     if (Test-Path -LiteralPath $backup)
     {
         Remove-Item -LiteralPath $backup -Force
