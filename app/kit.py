@@ -5,6 +5,7 @@
 
 import inspect
 import tkinter as tk
+from bisect import bisect_right
 from tkinter import font as tkfont, ttk
 
 from .dpi import scale
@@ -35,6 +36,9 @@ LIST_MAX_VISIBLE = 10
 
 #: 弹出列表每项的高度
 LIST_ITEM_HEIGHT = scale(28)
+
+#: 表格虚拟绘制时在可视区上下额外绘制的行数
+TABLE_VISIBLE_OVERSCAN = 3
 
 
 def invoke(command, value):
@@ -1143,8 +1147,14 @@ class Table(tk.Frame):
         self.multi = bool(multi)
         self._layout = []
         self._font_cache = {}
+        self._line_height_cache = {}
+        self._char_widths = {}
         self._row_tops = []
         self._row_heights = []
+        self._row_line_counts = []
+        self._drawing_rows = False
+        self._drawn_rows = set()
+        self._visible_draw_job = None
         tint(self, bg=surface)
         self.configure(bg=theme.rgb(surface))
 
@@ -1165,12 +1175,13 @@ class Table(tk.Frame):
                                    bg=theme.rgb("muted"),
                                    relief="flat")
         tint(self.scroll, bg="muted", trough=surface)
-        self.body.configure(yscrollcommand=self.scroll.set)
+        self.body.configure(yscrollcommand=self._on_body_scroll)
         self.body.pack(side="left", fill="both", expand=True)
         self._scroll_visible = False
         self.body.bind("<Configure>", self._on_body_configure)
         self.body.bind("<Button-1>", self._on_click)
         self.body.bind("<MouseWheel>", self._on_wheel)
+        self.bind("<Destroy>", self._on_destroy)
 
     # ---------------- 数据 ----------------
     def set_rows(self, rows, keep_selection=False):
@@ -1203,7 +1214,7 @@ class Table(tk.Frame):
         self._checked.clear()
         self._selected = None
         if changed:
-            self._redraw()
+            self._draw_visible_rows(force=True)
             if self._on_select is not None:
                 self._on_select(None, None)
 
@@ -1225,7 +1236,7 @@ class Table(tk.Frame):
         if self.multi:
             self._checked = set() if index is None else {index}
             self._selected = index
-            self._redraw()
+            self._draw_visible_rows(force=True)
             if notify and self._on_select is not None:
                 data = None if index is None else self._rows[index].get("data")
                 self._on_select(data, index)
@@ -1233,7 +1244,7 @@ class Table(tk.Frame):
         if index == self._selected:
             return
         self._selected = index
-        self._redraw()
+        self._draw_visible_rows(force=True)
         if notify and index is not None and self._on_select is not None:
             self._on_select(self._rows[index].get("data"), index)
 
@@ -1253,6 +1264,29 @@ class Table(tk.Frame):
     # ---------------- 绘制 ----------------
     def _on_body_configure(self, _event=None):
         self._redraw()
+
+    def _on_body_scroll(self, first, last):
+        """同步滚动条, 并合并连续的可见行刷新请求"""
+        self.scroll.set(first, last)
+        self._schedule_visible_rows()
+
+    def _schedule_visible_rows(self):
+        if self._visible_draw_job is not None:
+            return
+        self._visible_draw_job = self.after_idle(self._draw_scheduled_rows)
+
+    def _draw_scheduled_rows(self):
+        self._visible_draw_job = None
+        self._draw_visible_rows()
+
+    def _on_destroy(self, event):
+        if event.widget is not self or self._visible_draw_job is None:
+            return
+        try:
+            self.after_cancel(self._visible_draw_job)
+        except tk.TclError:
+            pass
+        self._visible_draw_job = None
 
     def _compute_layout(self):
         """按画布宽度算出各列的起点与宽度"""
@@ -1294,11 +1328,14 @@ class Table(tk.Frame):
                            fill=self.theme.rgb("hair"))
 
     def _draw_body(self):
+        """计算全部行高, 但只把当前视口附近的行画到画布"""
         canvas = self.body
         canvas.delete("all")
         width = max(self.body.winfo_width(), 1)
+        self._drawn_rows.clear()
         self._row_tops = []
         self._row_heights = []
+        self._row_line_counts = []
         if not self._rows:
             canvas.create_text(width / 2, self.row_height,
                                text=self._empty_text, anchor="n",
@@ -1307,21 +1344,65 @@ class Table(tk.Frame):
             self._update_scroll(False)
             return
         top = 0
-        for index, row in enumerate(self._rows):
+        for row in self._rows:
             height, line_counts = self._row_layout(row)
             self._row_tops.append(top)
             self._row_heights.append(height)
-            self._draw_row(canvas, row, index, top, width,
-                           height, line_counts)
-            canvas.create_line(self.padding, top + height - 0.5,
-                               max(width - self.padding, self.padding),
-                               top + height - 0.5,
-                               fill=self.theme.rgb("hair"))
+            self._row_line_counts.append(line_counts)
             top += height
         canvas.configure(scrollregion=(0, 0, width, top))
         self._update_scroll(top > canvas.winfo_height())
+        self._draw_visible_rows(force=True)
 
-    def _draw_row(self, canvas, row, index, top, width, height, line_counts):
+    def _visible_row_range(self):
+        """当前表格视口覆盖到的行范围
+
+        @return: (起始行, 结束行), 结束行不包含在内
+        """
+        if not self._row_tops:
+            return 0, 0
+        top = self.body.canvasy(0)
+        bottom = top + max(self.body.winfo_height(), 1)
+        first = max(0, bisect_right(self._row_tops, top) - 1
+                    - TABLE_VISIBLE_OVERSCAN)
+        last = min(len(self._rows),
+                   bisect_right(self._row_tops, bottom)
+                   + TABLE_VISIBLE_OVERSCAN)
+        return first, max(first, last)
+
+    def _draw_visible_rows(self, force=False):
+        """增量更新可视行, 滚动时只删除和新增边界上的少数行"""
+        if self._drawing_rows or not self._row_tops:
+            return
+        self._drawing_rows = True
+        try:
+            canvas = self.body
+            width = max(self.body.winfo_width(), 1)
+            first, last = self._visible_row_range()
+            rows = set(range(first, last))
+            if force or not rows.intersection(self._drawn_rows):
+                canvas.delete("all")
+                self._drawn_rows.clear()
+            else:
+                for index in self._drawn_rows - rows:
+                    canvas.delete(f"table-row-{index}")
+            for index in rows - self._drawn_rows:
+                tag = f"table-row-{index}"
+                top = self._row_tops[index]
+                height = self._row_heights[index]
+                self._draw_row(canvas, self._rows[index], index, top, width,
+                               height, self._row_line_counts[index],
+                               tags=(tag,))
+                canvas.create_line(self.padding, top + height - 0.5,
+                                   max(width - self.padding, self.padding),
+                                   top + height - 0.5,
+                                   fill=self.theme.rgb("hair"), tags=(tag,))
+            self._drawn_rows = rows
+        finally:
+            self._drawing_rows = False
+
+    def _draw_row(self, canvas, row, index, top, width, height, line_counts,
+                  tags=()):
         """画一行数据
 
         @param canvas: 数据区画布
@@ -1337,12 +1418,15 @@ class Table(tk.Frame):
         row_bg = row.get("row_bg")
         if selected:
             canvas.create_rectangle(0, top, width, top + height,
-                                    outline="", fill=self.theme.rgb("fill_hi"))
+                                    outline="", fill=self.theme.rgb("fill_hi"),
+                                    tags=tags)
             canvas.create_rectangle(0, top, 2, top + height,
-                                    outline="", fill=self.theme.rgb("accent"))
+                                    outline="", fill=self.theme.rgb("accent"),
+                                    tags=tags)
         elif row_bg:
             canvas.create_rectangle(0, top, width, top + height,
-                                    outline="", fill=self.theme.rgb(row_bg))
+                                    outline="", fill=self.theme.rgb(row_bg),
+                                    tags=tags)
         for position, (col, x, col_width) in enumerate(self._layout):
             key = col.get("key")
             cell = row.get(key, "")
@@ -1355,7 +1439,7 @@ class Table(tk.Frame):
             font = mono() if col.get("mono") else sans()
             if col.get("wrap"):
                 lines = line_counts.get(key, 1)
-                line_height = self._cell_font(col).metrics("linespace")
+                line_height = self._cell_line_height(col)
                 text_top = top + max((height - lines * line_height) / 2,
                                      CELL_PAD_Y)
                 anchor = {"w": "nw", "e": "ne"}.get(anchor, "n")
@@ -1363,11 +1447,11 @@ class Table(tk.Frame):
                                    anchor=anchor, font=font,
                                    width=max(col_width - CELL_PAD * 2, 1),
                                    justify="left",
-                                   fill=self.theme.rgb(token))
+                                   fill=self.theme.rgb(token), tags=tags)
             else:
                 canvas.create_text(offset, top + height / 2, text=cell,
                                    anchor=anchor, font=font,
-                                   fill=self.theme.rgb(token))
+                                   fill=self.theme.rgb(token), tags=tags)
 
     def _row_layout(self, row):
         """计算一行的高度以及可换行列的文字行数
@@ -1386,7 +1470,7 @@ class Table(tk.Frame):
                 cell = cell[0]
             lines = self._wrapped_line_count(str(cell), col, col_width)
             line_counts[key] = lines
-            line_height = self._cell_font(col).metrics("linespace")
+            line_height = self._cell_line_height(col)
             height = max(height, lines * line_height + CELL_PAD_Y * 2)
         return height, line_counts
 
@@ -1402,15 +1486,23 @@ class Table(tk.Frame):
         if available <= 0:
             return 1
         font = self._cell_font(col)
+        cache = self._char_widths.setdefault(bool(col.get("mono")), {})
         lines = 0
         for paragraph in value.split("\n"):
-            if font.measure(paragraph) <= available:
+            measured = 0
+            for character in paragraph:
+                char_width = cache.get(character)
+                if char_width is None:
+                    char_width = font.measure(character)
+                    cache[character] = char_width
+                measured += char_width
+            if measured <= available:
                 lines += 1
                 continue
             width = 0
             count = 1
             for char in paragraph:
-                char_width = font.measure(char)
+                char_width = cache[char]
                 if width and width + char_width > available:
                     count += 1
                     width = char_width
@@ -1431,6 +1523,15 @@ class Table(tk.Frame):
             font = tkfont.Font(root=self, font=mono() if mono_font else sans())
             self._font_cache[mono_font] = font
         return font
+
+    def _cell_line_height(self, col):
+        """按字体缓存换行文本的单行高度"""
+        mono_font = bool(col.get("mono"))
+        line_height = self._line_height_cache.get(mono_font)
+        if line_height is None:
+            line_height = self._cell_font(col).metrics("linespace")
+            self._line_height_cache[mono_font] = line_height
+        return line_height
 
     def _cell_anchor(self, col, x, col_width):
         """算出某一列文字的锚点与横坐标
@@ -1480,7 +1581,7 @@ class Table(tk.Frame):
             else:
                 self._checked.add(index)
             self._selected = index
-            self._redraw()
+            self._draw_visible_rows(force=True)
             if self._on_select is not None:
                 self._on_select(self._rows[index].get("data"), index)
             return

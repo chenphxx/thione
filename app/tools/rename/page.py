@@ -37,6 +37,9 @@ TILE_TIER = "medium"
 #: 输入前缀或起始数字后等待多久再刷新预览 (毫秒)
 PARAMETER_DEBOUNCE_MS = 120
 
+#: 滚动停下后等待多久补齐新进入视口的文件行 (毫秒)
+VISIBLE_PREVIEW_DEBOUNCE_MS = 50
+
 
 class RenamePage(ToolPage):
     """把文件夹内的文件按前缀 + 序号批量重命名的工具页面"""
@@ -320,11 +323,14 @@ class RenamePage(ToolPage):
             self.v_scroll.pack_forget()
 
     def _schedule_visible_preview_refresh(self):
-        """滚动时合并刷新请求, 补齐新进入视口的新文件名"""
+        """滚动停下后补齐新进入视口的文件行与新文件名"""
         if self._visible_preview_job is not None:
-            return
+            try:
+                self.root.after_cancel(self._visible_preview_job)
+            except tk.TclError:
+                pass
         self._visible_preview_job = self.root.after(
-            20, self._refresh_visible_previews)
+            VISIBLE_PREVIEW_DEBOUNCE_MS, self._refresh_visible_previews)
 
     def _refresh_visible_previews(self):
         self._visible_preview_job = None

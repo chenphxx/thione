@@ -52,6 +52,9 @@ from .constants import (
 #: 列表视图里勾选字形占用的宽度
 LIST_MARK_WIDTH = scale(19)
 
+#: 列表虚拟绘制时在可视区上下额外保留的行数
+LIST_VIRTUAL_OVERSCAN = 20
+
 
 def _fit_text(font, name, max_width, width_cache=None):
     """按像素宽度截断文件名, 超长时补省略号
@@ -148,6 +151,8 @@ class FileGrid(tk.Frame):
         self._char_widths = {}
         self._cols = 1
         self._placeholder_cache = None
+        self._canvas_size = (0, 0)
+        self._list_width = 0
 
         #: 已经排给后台线程但还没拿到结果的路径
         self._requested = set()
@@ -373,24 +378,18 @@ class FileGrid(tk.Frame):
         """按当前文件列表重建画布上的元素"""
         self.canvas.delete("cell")
         self._cells = {}
-        for path in self._paths:
-            self._cells[path] = {
-                "ring": self.canvas.create_rectangle(0, 0, 0, 0, fill="",
-                                                     outline="", tags="cell"),
-                "placeholder": self.canvas.create_image(0, 0, anchor="center",
-                                                        tags="cell"),
-                "image": self.canvas.create_image(0, 0, anchor="center",
-                                                  tags="cell"),
-                "text": self.canvas.create_text(0, 0, anchor="n", text="",
+        if self._view != "list":
+            for path in self._paths:
+                self._cells[path] = self._create_cell()
+        self._relayout()
+
+    def _create_cell(self):
+        """建立一个可复用的画布单元格"""
+        if self._view == "list":
+            return {
+                "text": self.canvas.create_text(0, 0, anchor="w", text="",
                                                 font=self._label_font(),
                                                 tags="cell"),
-                "badge_bg": self.canvas.create_rectangle(0, 0, 0, 0, fill="",
-                                                         outline="",
-                                                         state="hidden",
-                                                         tags="cell"),
-                "badge": self.canvas.create_text(0, 0, anchor="se", text="",
-                                                 font=sans(BADGE_FONT_SIZE),
-                                                 state="hidden", tags="cell"),
                 "line": self.canvas.create_rectangle(0, 0, 0, 0, fill="",
                                                     outline="",
                                                     state="hidden",
@@ -407,14 +406,53 @@ class FileGrid(tk.Frame):
                                                      state="hidden",
                                                      tags="cell"),
             }
-        self._relayout()
+        return {
+            "ring": self.canvas.create_rectangle(0, 0, 0, 0, fill="",
+                                                 outline="", tags="cell"),
+            "placeholder": self.canvas.create_image(0, 0, anchor="center",
+                                                    tags="cell"),
+            "image": self.canvas.create_image(0, 0, anchor="center",
+                                              tags="cell"),
+            "text": self.canvas.create_text(0, 0, anchor="n", text="",
+                                            font=self._label_font(),
+                                            tags="cell"),
+            "badge_bg": self.canvas.create_rectangle(0, 0, 0, 0, fill="",
+                                                     outline="",
+                                                     state="hidden",
+                                                     tags="cell"),
+            "badge": self.canvas.create_text(0, 0, anchor="se", text="",
+                                             font=sans(BADGE_FONT_SIZE),
+                                             state="hidden", tags="cell"),
+            "line": self.canvas.create_rectangle(0, 0, 0, 0, fill="",
+                                                outline="",
+                                                state="hidden",
+                                                tags="cell"),
+            "bar": self.canvas.create_rectangle(0, 0, 0, 0, fill="",
+                                                outline="",
+                                                state="hidden",
+                                                tags="cell"),
+            "mark": self.canvas.create_text(0, 0, anchor="w", text="",
+                                            state="hidden", tags="cell"),
+            "arrow": self.canvas.create_text(0, 0, anchor="e", text="",
+                                             state="hidden", tags="cell"),
+            "secondary": self.canvas.create_text(0, 0, anchor="w", text="",
+                                                 state="hidden",
+                                                 tags="cell"),
+        }
+
+    def _delete_cell(self, path):
+        """删除列表里已经移出缓冲区的行"""
+        cell = self._cells.pop(path, None)
+        if cell is not None:
+            for item in cell.values():
+                self.canvas.delete(item)
 
     def _relayout(self):
         if self._view == "list":
             self._relayout_list()
         else:
             self._relayout_icons()
-        self._ensure_visible()
+            self._ensure_visible()
 
     def _relayout_icons(self):
         """缩略图视图: 每个格子是方框图 + 下方名称"""
@@ -489,41 +527,51 @@ class FileGrid(tk.Frame):
                            bottom - line - scale(2), right, bottom)
         self.canvas.itemconfigure(cell["badge_bg"], state="normal")
 
-    def _relayout_list(self):
-        """列表视图: 每行一项, 名称在左 行间 1 像素分隔线"""
+    def _relayout_list(self, update_text=True):
+        """列表视图: 只维护当前视口附近的少量行"""
         width = max(1, self.canvas.winfo_width())
         font = self._label_font()
         middle = width / 2
-        for index, path in enumerate(self._paths):
+        first, last = self._visible_list_range()
+        visible_paths = set(self._paths[first:last])
+        full = width != self._list_width
+        if full:
+            for path in list(self._cells):
+                self._delete_cell(path)
+            self._list_width = width
+        for path in list(self._cells):
+            if path not in visible_paths:
+                self._delete_cell(path)
+        new_paths = []
+        for index in range(first, last):
+            path = self._paths[index]
             cell = self._cells.get(path)
+            created = cell is None
             if cell is None:
-                continue
+                cell = self._create_cell()
+                self._cells[path] = cell
+                new_paths.append(path)
             top = GRID_PAD + index * LIST_ROW_HEIGHT
             center = top + LIST_ROW_HEIGHT / 2
-            self.canvas.coords(cell["ring"], 0, top, width,
-                               top + LIST_ROW_HEIGHT)
-            self.canvas.coords(cell["placeholder"], -100, -100)
-            self.canvas.coords(cell["image"], -100, -100)
-            if self._secondary is None:
-                self.canvas.coords(cell["text"], scale(12), center)
-                self.canvas.itemconfigure(
-                    cell["text"], anchor="w",
-                    text=_fit_text(font, os.path.basename(path),
-                                   width - scale(40), self._char_widths))
-            else:
-                self.canvas.coords(cell["text"], scale(12) + LIST_MARK_WIDTH,
-                                   center)
-                self.canvas.itemconfigure(
-                    cell["text"], anchor="w",
-                    text=_fit_text(font, os.path.basename(path),
-                                   middle - scale(40) - LIST_MARK_WIDTH,
-                                   self._char_widths))
-                self._draw_secondary(cell, path, middle, center, width)
-            if self._secondary is None:
-                for name in ("mark", "arrow", "secondary"):
-                    self.canvas.itemconfigure(cell[name], state="hidden")
-            self.canvas.itemconfigure(cell["badge"], state="hidden")
-            self.canvas.itemconfigure(cell["badge_bg"], state="hidden")
+            if update_text or created:
+                if self._secondary is None:
+                    self.canvas.coords(cell["text"], scale(12), center)
+                    self.canvas.itemconfigure(
+                        cell["text"], anchor="w",
+                        text=_fit_text(font, os.path.basename(path),
+                                       width - scale(40), self._char_widths))
+                else:
+                    self.canvas.coords(
+                        cell["text"], scale(12) + LIST_MARK_WIDTH, center)
+                    self.canvas.itemconfigure(
+                        cell["text"], anchor="w",
+                        text=_fit_text(font, os.path.basename(path),
+                                       middle - scale(40) - LIST_MARK_WIDTH,
+                                       self._char_widths))
+                    self._draw_secondary(cell, path, middle, center, width)
+                if self._secondary is None:
+                    for name in ("mark", "arrow", "secondary"):
+                        self.canvas.itemconfigure(cell[name], state="hidden")
             self.canvas.coords(cell["line"], 0, top + LIST_ROW_HEIGHT - 1,
                                width, top + LIST_ROW_HEIGHT)
             self.canvas.itemconfigure(
@@ -534,8 +582,13 @@ class FileGrid(tk.Frame):
         content = max(len(self._paths) * LIST_ROW_HEIGHT + GRID_PAD * 2,
                       self.canvas.winfo_height())
         self.canvas.configure(scrollregion=(0, 0, width, content))
-        for path in self._cells:
+        for path in new_paths:
             self._paint_selection(path)
+
+    def refresh_visible_rows(self):
+        """滚动后补齐视图边界新进入的列表行, 不重复测量文件名"""
+        if self._view == "list":
+            self._relayout_list(update_text=False)
 
     def _draw_secondary(self, cell, path, middle, center, width):
         """画出 勾选字形 箭头 与新名称三样东西
@@ -564,18 +617,7 @@ class FileGrid(tk.Frame):
 
     def _refresh_secondary_text(self):
         """只刷新可见行的次要文字, 用于前缀变化等不改变布局的更新"""
-        width = max(self.canvas.winfo_width(), 1)
-        middle = width / 2
-        available = width - middle - scale(40)
-        font = self._label_font()
-        first, last = self._visible_list_range()
-        for path in self._paths[first:last]:
-            cell = self._cells.get(path)
-            if cell is None:
-                continue
-            text = _fit_text(font, self._secondary(path) or "", available,
-                             self._char_widths)
-            self.canvas.itemconfigure(cell["secondary"], text=text)
+        self._relayout_list()
 
     def _paint_selection(self, path):
         """刷新一个格子的选中态
@@ -590,9 +632,6 @@ class FileGrid(tk.Frame):
             if self._secondary is None:
                 for name in ("mark", "arrow", "secondary"):
                     self.canvas.itemconfigure(cell[name], state="hidden")
-            self.canvas.itemconfigure(cell["placeholder"], state="hidden")
-            self.canvas.itemconfigure(cell["image"], state="hidden")
-            self.canvas.itemconfigure(cell["ring"], state="hidden")
             self.canvas.itemconfigure(
                 cell["bar"], state="normal" if selected else "hidden",
                 fill=self.theme.rgb("accent"))
@@ -675,7 +714,13 @@ class FileGrid(tk.Frame):
         if not self._paths:
             return 0, 0
         if self._wheel_canvas is self.canvas:
-            return self._visible_range()
+            top = self.canvas.canvasy(0)
+            bottom = top + max(1, self.canvas.winfo_height())
+            first = max(0, int((top - GRID_PAD) // LIST_ROW_HEIGHT)
+                        - LIST_VIRTUAL_OVERSCAN)
+            last = (int((bottom - GRID_PAD) // LIST_ROW_HEIGHT)
+                    + LIST_VIRTUAL_OVERSCAN + 1)
+            return min(first, len(self._paths)), min(last, len(self._paths))
         try:
             if not self.canvas.winfo_ismapped():
                 return 0, 0
@@ -693,10 +738,10 @@ class FileGrid(tk.Frame):
         first_row = max(
             0,
             int((visible_top - grid_top - GRID_PAD) // LIST_ROW_HEIGHT)
-            - OVERSCAN_ROWS)
+            - LIST_VIRTUAL_OVERSCAN)
         last_row = (
             int((visible_bottom - grid_top - GRID_PAD) // LIST_ROW_HEIGHT)
-            + OVERSCAN_ROWS + 1)
+            + LIST_VIRTUAL_OVERSCAN + 1)
         return min(first_row, len(self._paths)), min(last_row, len(self._paths))
 
     def _ensure_visible(self):
@@ -706,6 +751,7 @@ class FileGrid(tk.Frame):
         已经有一批在读取时先不急, 等它读完会再走一次本方法
         """
         if self._view == "list":
+            self._relayout_list(update_text=False)
             return
         first, last = self._visible_range()
         missing = []
@@ -727,8 +773,6 @@ class FileGrid(tk.Frame):
 
     def _schedule_visible(self):
         """把补载推迟到滚动停下来之后, 连续滚动时不必反复算可见范围"""
-        if self._view == "list":
-            return
         if self._visible_job is not None:
             try:
                 self.after_cancel(self._visible_job)
@@ -876,7 +920,11 @@ class FileGrid(tk.Frame):
         if self._on_context is not None:
             self._on_context(path, event)
 
-    def _on_resize(self, _event):
+    def _on_resize(self, event):
+        size = (event.width, event.height)
+        if size == self._canvas_size:
+            return
+        self._canvas_size = size
         if self._layout_job is not None:
             try:
                 self.after_cancel(self._layout_job)

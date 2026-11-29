@@ -1,7 +1,7 @@
 """文件夹面板: 一个文件夹里的待改名文件
 
 面板头部左侧是文件夹路径, 右侧是文件数; 内容区是文件视图, 列表展示时每一行
-画出 原名 -> 改后名. 面板高度贴合文件行数, 一屏放不下时由外层画布滚动
+画出 原名 -> 改后名. 文件较少时面板按行数收缩, 文件很多时在卡片内部滚动
 """
 
 import os
@@ -13,7 +13,7 @@ from ... import kit
 from ...browser import FileGrid, file_type
 from ...dpi import scale
 from ...errors import open_path
-from .constants import LIST_MIN_HEIGHT
+from .constants import LIST_MAX_HEIGHT, LIST_MIN_HEIGHT
 
 #: 内容区上下各留出的空白, 与设计稿的 10 像素内边距一致
 BODY_PAD_Y = scale(10)
@@ -49,6 +49,7 @@ class FolderCard(kit.Panel):
         self.files = []
         self.filtered_files = []
         self.removed_files = set()
+        self._grid_size = (0, 0)
         self.pack(fill="x", pady=(0, scale(12)))
 
         self.body.pack_propagate(False)
@@ -57,8 +58,7 @@ class FolderCard(kit.Panel):
                              on_select=self._on_select,
                              on_activate=self.open_selected_file,
                              on_context=self._on_context_menu,
-                             on_background_context=self._on_background_context_menu,
-                             wheel_canvas=app.canvas)
+                             on_background_context=self._on_background_context_menu)
         self.grid.pack(fill="both", expand=True)
         self.grid.canvas.bind("<Configure>", self._on_grid_resize, add="+")
         self._fit_height()
@@ -162,8 +162,8 @@ class FolderCard(kit.Panel):
         self.grid.set_secondary_text(self.app.new_name_of)
 
     def refresh_visible_preview(self):
-        """刷新外层画布当前可见行的新文件名"""
-        self.grid.refresh_visible_secondary_text()
+        """刷新当前可见行的文件列表"""
+        self.grid.refresh_visible_rows()
 
     def remove_block(self):
         """从页面上移除这个文件夹"""
@@ -189,13 +189,19 @@ class FolderCard(kit.Panel):
         """
         self._fit_height()
 
-    def _on_grid_resize(self, _event=None):
+    def _on_grid_resize(self, event=None):
+        if event is not None:
+            size = (event.width, event.height)
+            if size == self._grid_size:
+                return
+            self._grid_size = size
         self._fit_height()
 
     def _fit_height(self):
         """面板内容区高度贴合文件行数"""
+        content_height = min(self.grid.content_height(), LIST_MAX_HEIGHT)
         self.body.configure(
-            height=max(self.grid.content_height(), LIST_MIN_HEIGHT)
+            height=max(content_height, LIST_MIN_HEIGHT)
             + BODY_PAD_Y * 2)
 
     # ---------------- 选中与打开 ----------------
