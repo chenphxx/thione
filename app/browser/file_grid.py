@@ -161,6 +161,7 @@ class FileGrid(tk.Frame):
         self.canvas = tk.Canvas(self, highlightthickness=0, bd=0)
         tint(self.canvas, bg=surface)
         self.canvas.configure(bg=theme.rgb(surface))
+        self.canvas.configure(yscrollcommand=self._on_canvas_scroll)
         self.canvas.pack(side="left", fill="both", expand=True)
 
         self._wheel_canvas = wheel_canvas or self.canvas
@@ -719,12 +720,18 @@ class FileGrid(tk.Frame):
 
     def _schedule_visible(self):
         """把补载推迟到滚动停下来之后, 连续滚动时不必反复算可见范围"""
+        if self._view == "list":
+            return
         if self._visible_job is not None:
             try:
                 self.after_cancel(self._visible_job)
             except tk.TclError:
                 pass
         self._visible_job = self.after(SCROLL_MS, self._do_ensure_visible)
+
+    def _on_canvas_scroll(self, _first, _last):
+        """画布滚到新位置后补载当前视口内的缩略图"""
+        self._schedule_visible()
 
     def _do_ensure_visible(self):
         self._visible_job = None
