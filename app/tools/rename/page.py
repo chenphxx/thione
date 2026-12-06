@@ -22,6 +22,7 @@ from .folder_card import FolderCard
 from .renamer import (
     CancelledError,
     TaskError,
+    build_preview_names,
     build_tasks,
     prepare_inplace_temps,
     restore_inplace_temps,
@@ -455,12 +456,8 @@ class RenamePage(ToolPage):
             for card in self.folder_blocks:
                 card.refresh_preview()
             return
-        number = start
-        for folder, name in self._collect_items():
-            extension = os.path.splitext(name)[1]
-            self._new_names[os.path.join(folder, name)] = \
-                f"{prefix}{number}{extension}"
-            number += 1
+        self._new_names = build_preview_names(
+            self._collect_items(), prefix, start)
         for card in self.folder_blocks:
             card.refresh_preview()
 
@@ -471,6 +468,15 @@ class RenamePage(ToolPage):
         @return: 新文件名, 还没有前缀时返回空串
         """
         return self._new_names.get(path, "")
+
+    def _show_task_names(self, tasks):
+        """按最终任务刷新预览, 包含因目标名称已存在而跳过的编号"""
+        self._new_names = {
+            src: os.path.basename(dst)
+            for src, dst, _inplace, _src_name in tasks
+        }
+        for card in self.folder_blocks:
+            card.refresh_preview()
 
     # ---------------- 取消处理 ----------------
     def cancel_process(self):
@@ -518,6 +524,10 @@ class RenamePage(ToolPage):
                     messagebox.showerror("错误", f"清空目标文件夹失败: {error}",
                                          parent=self.window)
                     return
+                # 清空后原有文件不再占用名称, 需要按最终内容重新分配编号
+                tasks = build_tasks(items, save_folder, prefix, start_num)
+
+        self._show_task_names(tasks)
 
         self.cancel_flag = False
         self.global_action = None
