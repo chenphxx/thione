@@ -16,7 +16,14 @@ from ...errors import open_path
 from ...shell.page import ToolPage
 from ...theme import SIZE_LABEL, tint
 from ...widgets import bind_mousewheel, unbind_mousewheel
-from .constants import PAGE_TITLE, SUBTITLE
+from .constants import (
+    DEFAULT_SORT,
+    PAGE_TITLE,
+    SORT_BY_LABEL,
+    SORT_LABELS,
+    SORT_OPTIONS,
+    SUBTITLE,
+)
 from .file_ops import clear_files_in_folder
 from .folder_card import FolderCard
 from .renamer import (
@@ -59,6 +66,7 @@ class RenamePage(ToolPage):
         self.tier = TILE_TIER
         self.view = "list"
         self.preview_visible = False
+        self.sort_mode = DEFAULT_SORT
         self._new_names = {}
         self.type_filter = None
         self._parameter_job = None
@@ -112,6 +120,16 @@ class RenamePage(ToolPage):
         self.entry_start.set("1")
         self.entry_start.pack(side="left")
         self.entry_start.entry.bind("<KeyRelease>", self._on_parameter_change)
+
+        kit.text(row, self.theme, value="排序", size=SIZE_LABEL,
+                 token="muted", surface="panel").pack(side="left",
+                                                      padx=(16, 8))
+        self.sort_combo = kit.Dropdown(
+            row, self.theme,
+            values=[label for _key, label in SORT_OPTIONS],
+            command=self._on_sort_change, surface="panel", width=156,
+            placeholder=SORT_LABELS[self.sort_mode])
+        self.sort_combo.pack(side="left")
 
     def _build_main_area(self):
         """左侧是可滚动的文件夹面板, 右侧是可收起的预览窗格"""
@@ -252,6 +270,19 @@ class RenamePage(ToolPage):
         self._parameter_job = None
         self._rebuild_new_names()
 
+    def _on_sort_change(self, label):
+        """按创建/修改时间或文件名重新排列各文件夹内的文件"""
+        mode = SORT_BY_LABEL.get(label)
+        if mode is None or mode == self.sort_mode:
+            return
+        self.sort_mode = mode
+        for card in self.folder_blocks:
+            card.set_sort_mode(mode)
+        self._rebuild_new_names()
+        self.refresh_overall_counts()
+        self.on_file_selected(None)
+        self._queue_card_layout()
+
     def _cancel_parameter_update(self):
         """取消尚未来得及执行的参数刷新"""
         if self._parameter_job is None:
@@ -294,6 +325,7 @@ class RenamePage(ToolPage):
 
     def on_theme_changed(self):
         self.type_filter.close_popup()
+        self.sort_combo.close_popup()
         for card in self.folder_blocks:
             card.grid.apply_palette()
         self.preview.refresh()
@@ -301,6 +333,7 @@ class RenamePage(ToolPage):
     def on_hide(self):
         """切走时解除滚轮绑定, 避免在其他页面上仍然响应本页的滚动"""
         self.type_filter.close_popup()
+        self.sort_combo.close_popup()
         self._cancel_visible_preview_refresh()
         unbind_mousewheel(self.canvas)
         for card in self.folder_blocks:

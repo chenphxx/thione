@@ -13,7 +13,15 @@ from ... import kit
 from ...browser import FileGrid, file_type
 from ...dpi import scale
 from ...errors import open_path
-from .constants import LIST_MAX_HEIGHT, LIST_MIN_HEIGHT
+from .constants import (
+    LIST_MAX_HEIGHT,
+    LIST_MIN_HEIGHT,
+    SORT_BY_NAME,
+    SORT_CREATED_ASC,
+    SORT_CREATED_DESC,
+    SORT_MODIFIED_ASC,
+    SORT_MODIFIED_DESC,
+)
 
 #: 内容区上下各留出的空白, 与设计稿的 10 像素内边距一致
 BODY_PAD_Y = scale(10)
@@ -38,6 +46,42 @@ def _natural_name_key(name):
     return normalized, folded
 
 
+def sort_file_names(folder, names, mode):
+    """按指定方式排列文件名
+
+    时间排序使用文件系统时间戳, 创建时间优先取 st_birthtime,
+    Windows 下回退到 st_ctime.
+    时间相同时继续按自然文件名排序, 保证结果稳定
+
+    @param folder: 文件所在文件夹
+    @param names: 文件名序列
+    @param mode: 排序方式
+    @return: 排序后的文件名列表
+    """
+    if mode == SORT_BY_NAME:
+        return sorted(names, key=_natural_name_key)
+
+    timed = []
+    for name in names:
+        try:
+            status = os.stat(os.path.join(folder, name))
+            if mode in (SORT_CREATED_ASC, SORT_CREATED_DESC):
+                timestamp = getattr(status, "st_birthtime",
+                                    status.st_ctime)
+            else:
+                timestamp = status.st_mtime
+        except OSError:
+            timestamp = 0
+        timed.append((name, timestamp))
+
+    descending = mode in (SORT_MODIFIED_DESC, SORT_CREATED_DESC)
+    if descending:
+        timed.sort(key=lambda item: (-item[1], _natural_name_key(item[0])))
+    else:
+        timed.sort(key=lambda item: (item[1], _natural_name_key(item[0])))
+    return [name for name, _timestamp in timed]
+
+
 class FolderCard(kit.Panel):
     """一个文件夹面板: 路径 文件数 与文件视图"""
 
@@ -49,6 +93,7 @@ class FolderCard(kit.Panel):
         self.files = []
         self.filtered_files = []
         self.removed_files = set()
+        self.sort_mode = app.sort_mode
         self._grid_size = (0, 0)
         self.pack(fill="x", pady=(0, scale(12)))
 
@@ -94,10 +139,12 @@ class FolderCard(kit.Panel):
         """重新读取文件夹下的文件 (不递归)"""
         self.files = []
         try:
-            for name in sorted(os.listdir(self.folder_path),
-                               key=_natural_name_key):
+            names = []
+            for name in os.listdir(self.folder_path):
                 if os.path.isfile(os.path.join(self.folder_path, name)):
-                    self.files.append(name)
+                    names.append(name)
+            self.files = sort_file_names(
+                self.folder_path, names, self.sort_mode)
         except OSError as error:
             messagebox.showerror("错误", f"读取文件夹失败: {error}",
                                  parent=self.app.window)
@@ -139,6 +186,13 @@ class FolderCard(kit.Panel):
         self.set_right(f"{len(self.filtered_files)} 个文件")
         self.grid.set_files(self.paths())
         self._fit_height()
+
+    def set_sort_mode(self, mode):
+        """切换文件排列方式并保留当前类型筛选"""
+        self.sort_mode = mode
+        self.files = sort_file_names(
+            self.folder_path, self.files, self.sort_mode)
+        self.apply_type_filter(self.app.selected_file_types())
 
     def set_tier(self, tier):
         """切换缩略图档位; 由页面统一驱动, 保证各面板一致
