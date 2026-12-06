@@ -10,7 +10,8 @@ APP_VERSION = __version__
 APP_ICON = "assets/images/logo.ico"
 
 # 主窗口尺寸
-APP_SIZE = f"{scale(1280)}x{scale(780)}"
+APP_DEFAULT_WIDTH = scale(1440)
+APP_DEFAULT_HEIGHT = scale(780)
 APP_MIN_SIZE = (scale(1000), scale(620))
 
 # 外壳投递队列的轮询间隔 (毫秒)

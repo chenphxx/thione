@@ -12,8 +12,15 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .. import kit, updater, win32
-from ..constants import (APP_ICON, APP_MIN_SIZE, APP_SIZE, APP_TITLE,
-                         APP_VERSION, QUEUE_POLL_MS)
+from ..constants import (
+    APP_DEFAULT_HEIGHT,
+    APP_DEFAULT_WIDTH,
+    APP_ICON,
+    APP_MIN_SIZE,
+    APP_TITLE,
+    APP_VERSION,
+    QUEUE_POLL_MS,
+)
 from ..dpi import scale
 from ..errors import open_path, show_error
 from ..paths import ensure_dir, resource_path, user_log_dir
@@ -45,7 +52,7 @@ class ShellWindow:
 
         root.title(APP_TITLE)
         self._apply_window_icon()
-        root.geometry(APP_SIZE)
+        self._apply_default_geometry()
         root.minsize(*APP_MIN_SIZE)
 
         self.theme = ThemeManager(root, settings.theme)
@@ -71,6 +78,16 @@ class ShellWindow:
         self.root.update_idletasks()
         if not win32.set_window_icon(self.root.winfo_id(), icon):
             logger.warning("设置窗口图标失败: %s", icon)
+
+    def _apply_default_geometry(self):
+        """应用默认窗口尺寸, 小屏时按可用屏幕区域自动收窄"""
+        screen_width = self.root.winfo_screenwidth()
+        screen_height = self.root.winfo_screenheight()
+        width = min(APP_DEFAULT_WIDTH,
+                    max(APP_MIN_SIZE[0], screen_width - scale(24)))
+        height = min(APP_DEFAULT_HEIGHT,
+                     max(APP_MIN_SIZE[1], screen_height - scale(80)))
+        self.root.geometry(f"{width}x{height}")
 
     # ---------------- 布局 ----------------
     def _build_layout(self):
