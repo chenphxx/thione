@@ -67,6 +67,7 @@ class RenamePage(ToolPage):
         self.view = "list"
         self.preview_visible = False
         self.sort_mode = DEFAULT_SORT
+        self.ignore_conforming_var = tk.BooleanVar(value=False)
         self._new_names = {}
         self.type_filter = None
         self._parameter_job = None
@@ -80,10 +81,25 @@ class RenamePage(ToolPage):
     # ---------------- 界面构建 ----------------
     def _build_toolbar(self):
         """顶栏按钮与参数行"""
-        self.btn_preview, self.btn_rescan, self.btn_rename = self.add_actions((
+        start_group = tk.Frame(self.actions, bd=0, highlightthickness=0)
+        tint(start_group, bg="canvas")
+        start_group.configure(bg=self.theme.rgb("canvas"))
+        start_group.pack(side="right")
+        self.btn_rename = ttk.Button(start_group, text="开始处理",
+                                     style="Primary.TButton",
+                                     command=self.rename_and_save)
+        self.btn_rename.pack(side="right")
+        self.chk_ignore_conforming = kit.Check(
+            start_group, self.theme, value="忽略符合规则的文件",
+            variable=self.ignore_conforming_var,
+            command=self._on_ignore_conforming_change,
+            surface="canvas", size=SIZE_LABEL)
+        self.chk_ignore_conforming.pack(
+            side="left", padx=(0, scale(10)))
+
+        self.btn_preview, self.btn_rescan = self.add_actions((
             ("预览", None, self.toggle_preview),
             ("刷新扫描", None, self.rescan_folders),
-            ("开始处理", "Primary.TButton", self.rename_and_save),
         ))
 
         row = self.add_toolbar()
@@ -268,6 +284,10 @@ class RenamePage(ToolPage):
     def _apply_parameter_change(self):
         """输入停顿后刷新新文件名预览"""
         self._parameter_job = None
+        self._rebuild_new_names()
+
+    def _on_ignore_conforming_change(self, _checked=None):
+        """全部重命名开关变化后立即刷新预览"""
         self._rebuild_new_names()
 
     def _on_sort_change(self, label):
@@ -490,7 +510,8 @@ class RenamePage(ToolPage):
                 card.refresh_preview()
             return
         self._new_names = build_preview_names(
-            self._collect_items(), prefix, start)
+            self._collect_items(), prefix, start,
+            ignore_conforming=self.ignore_conforming_var.get())
         for card in self.folder_blocks:
             card.refresh_preview()
 
@@ -528,6 +549,7 @@ class RenamePage(ToolPage):
             messagebox.showwarning("警告", "起始数字必须为整数",
                                    parent=self.window)
             return
+        ignore_conforming = self.ignore_conforming_var.get()
 
         items = self._collect_items()
         if not items:
@@ -539,7 +561,8 @@ class RenamePage(ToolPage):
         if not save_folder:
             return
 
-        tasks = build_tasks(items, save_folder, prefix, start_num)
+        tasks = build_tasks(items, save_folder, prefix, start_num,
+                            ignore_conforming=ignore_conforming)
 
         # 原位重命名模式下跳过'清空/新增'选择, 避免清空源文件夹
         if not any(task[2] for task in tasks):
@@ -558,7 +581,9 @@ class RenamePage(ToolPage):
                                          parent=self.window)
                     return
                 # 清空后原有文件不再占用名称, 需要按最终内容重新分配编号
-                tasks = build_tasks(items, save_folder, prefix, start_num)
+                tasks = build_tasks(
+                    items, save_folder, prefix, start_num,
+                    ignore_conforming=ignore_conforming)
 
         self._show_task_names(tasks)
 

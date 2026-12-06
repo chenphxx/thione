@@ -9,7 +9,8 @@ import shutil
 import uuid
 
 
-def build_tasks(items, save_folder, prefix, start_num):
+def build_tasks(items, save_folder, prefix, start_num,
+                ignore_conforming=False):
     """把 (文件夹, 文件名) 列表转为重命名任务
 
     返回 [(src, dst, inplace, src_name), ...]:
@@ -18,6 +19,8 @@ def build_tasks(items, save_folder, prefix, start_num):
       - src_name: 源文件名 (用于临时文件还原)
     符合 前缀 + 数字 的源文件保持原名, 不参与后续编号. 其余文件按 items
     顺序从目标文件夹现有最大编号之后继续编号, 起始数字只作为下限
+
+    @param ignore_conforming: True 时所有文件都从起始数字连续重新编号
     """
     norm_save = os.path.normcase(os.path.normpath(save_folder))
     target_folders = []
@@ -28,7 +31,7 @@ def build_tasks(items, save_folder, prefix, start_num):
         target_folders.append(folder if inplace else save_folder)
         inplace_flags.append(inplace)
     new_names = _build_name_assignments(
-        items, target_folders, prefix, start_num)
+        items, target_folders, prefix, start_num, ignore_conforming)
     tasks = []
     for (folder, name), target_folder, inplace, new_name in zip(
             items, target_folders, inplace_flags, new_names):
@@ -38,24 +41,38 @@ def build_tasks(items, save_folder, prefix, start_num):
     return tasks
 
 
-def build_preview_names(items, prefix, start_num):
+def build_preview_names(items, prefix, start_num,
+                        ignore_conforming=False):
     """生成原地重命名时的预览名称
 
     @param items: (文件夹, 文件名) 列表
     @param prefix: 用户设置的前缀
     @param start_num: 起始数字
+    @param ignore_conforming: True 时所有文件都连续编号
     @return: {源文件完整路径: 预览的新文件名}
     """
     folders = [folder for folder, _name in items]
-    names = _build_name_assignments(items, folders, prefix, start_num)
+    names = _build_name_assignments(
+        items, folders, prefix, start_num, ignore_conforming)
     return {
         os.path.join(folder, name): new_name
         for (folder, name), new_name in zip(items, names)
     }
 
 
-def _build_name_assignments(items, target_folders, prefix, start_num):
+def _build_name_assignments(items, target_folders, prefix, start_num,
+                            ignore_conforming=False):
     """按目标文件夹统一分配保留名与新编号"""
+    if ignore_conforming:
+        counters = {}
+        names = []
+        for (_folder, name), target_folder in zip(items, target_folders):
+            key = os.path.normcase(os.path.normpath(target_folder))
+            number = counters.get(key, start_num)
+            names.append(f"{prefix}{number}{os.path.splitext(name)[1]}")
+            counters[key] = number + 1
+        return names
+
     folder_names = {}
 
     def names_in(folder):
