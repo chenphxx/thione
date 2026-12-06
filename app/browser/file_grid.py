@@ -148,6 +148,7 @@ class FileGrid(tk.Frame):
         self._tier = tier
         self._view = view
         self._font = None
+        self._badge_font = None
         self._char_widths = {}
         self._cols = 1
         self._placeholder_cache = None
@@ -375,12 +376,9 @@ class FileGrid(tk.Frame):
 
     # ---------------- 单元格 ----------------
     def _rebuild_cells(self):
-        """按当前文件列表重建画布上的元素"""
+        """按当前文件列表重建画布上的可视元素"""
         self.canvas.delete("cell")
         self._cells = {}
-        if self._view != "list":
-            for path in self._paths:
-                self._cells[path] = self._create_cell()
         self._relayout()
 
     def _create_cell(self):
@@ -455,18 +453,35 @@ class FileGrid(tk.Frame):
             self._ensure_visible()
 
     def _relayout_icons(self):
-        """缩略图视图: 每个格子是方框图 + 下方名称"""
-        box_width, box_height = self._box_size()
+        """缩略图视图: 计算网格尺寸与滚动范围"""
         cell_width, cell_height = self._cell_size()
         width = max(1, self.canvas.winfo_width())
         cols = max(1, int((width - GRID_PAD * 2 + CELL_GAP) // cell_width))
         self._cols = cols
+        rows = (len(self._paths) + cols - 1) // cols
+        content = max(cell_height * rows + GRID_PAD * 2,
+                      self.canvas.winfo_height())
+        self.canvas.configure(scrollregion=(0, 0, width, content))
+
+    def _sync_icon_cells(self):
+        """只保留当前视口附近的缩略图单元"""
+        box_width, box_height = self._box_size()
+        cell_width, cell_height = self._cell_size()
         font = self._label_font()
-        for index, path in enumerate(self._paths):
+        first, last = self._visible_range()
+        visible_paths = set(self._paths[first:last])
+
+        for path in list(self._cells):
+            if path not in visible_paths:
+                self._delete_cell(path)
+
+        for index in range(first, last):
+            path = self._paths[index]
             cell = self._cells.get(path)
             if cell is None:
-                continue
-            row, col = divmod(index, cols)
+                cell = self._create_cell()
+                self._cells[path] = cell
+            row, col = divmod(index, self._cols)
             left = GRID_PAD + col * cell_width
             top = GRID_PAD + row * cell_height
             center_x = left + box_width / 2
@@ -478,10 +493,10 @@ class FileGrid(tk.Frame):
                 text=_fit_text(font, os.path.basename(path), box_width,
                                self._char_widths))
             self._place_badge(cell, left, top, box_width, box_height, path)
-        rows = (len(self._paths) + cols - 1) // cols
-        content = max(cell_height * rows + GRID_PAD * 2,
-                      self.canvas.winfo_height())
-        self.canvas.configure(scrollregion=(0, 0, width, content))
+            # 单元滚出视口后会被回收, 滚回来时即使图片仍在缓存中,
+            # 新建的画布图片项也需要重新绑定 PhotoImage
+            self._paint(path)
+
         for path in self._cells:
             self._paint_selection(path)
 
@@ -516,16 +531,22 @@ class FileGrid(tk.Frame):
             self.canvas.itemconfigure(cell["badge"], state="hidden")
             self.canvas.itemconfigure(cell["badge_bg"], state="hidden")
             return
-        font = tkfont.Font(font=sans(BADGE_FONT_SIZE))
+        if self._badge_font is None:
+            self._badge_font = tkfont.Font(font=sans(BADGE_FONT_SIZE))
+        font = self._badge_font
         text_width = font.measure(text)
         line = font.metrics("linespace")
         right = left + box_width - BADGE_INSET
         bottom = top + box_height - BADGE_INSET
-        self.canvas.itemconfigure(cell["badge"], state="normal", text=text)
+        self.canvas.itemconfigure(
+            cell["badge"], state="normal", text=text,
+            fill=self.theme.rgb("on_accent"))
         self.canvas.coords(cell["badge"], right - scale(5), bottom - 1)
         self.canvas.coords(cell["badge_bg"], right - text_width - scale(10),
                            bottom - line - scale(2), right, bottom)
-        self.canvas.itemconfigure(cell["badge_bg"], state="normal")
+        self.canvas.itemconfigure(
+            cell["badge_bg"], state="normal", outline="",
+            fill=self.theme.rgb("accent"))
 
     def _relayout_list(self, update_text=True):
         """列表视图: 只维护当前视口附近的少量行"""
@@ -753,6 +774,7 @@ class FileGrid(tk.Frame):
         if self._view == "list":
             self._relayout_list(update_text=False)
             return
+        self._sync_icon_cells()
         first, last = self._visible_range()
         missing = []
         for path in self._paths[first:last]:
